@@ -1,0 +1,19 @@
+name = "learn-sync"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [{ pattern = "sync.routinerun.com", custom_domain = true }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "learn-sync"
+database_id = "bafdc81d-992b-49ad-a96e-5f687b8b4594"
+
+# 120 requests a minute from one address: plenty for a page, too few to guess codes
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1701"
+simple = { limit = 120, period = 60 }
+
+[triggers]
+crons = ["17 3 * * *"]
