@@ -17,3 +17,7 @@ simple = { limit = 120, period = 60 }
 
 [triggers]
 crons = ["17 3 * * *"]
+
+# No request logs: the server keeps nothing about who asks.
+[observability]
+enabled = false
