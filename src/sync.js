@@ -6,6 +6,9 @@ export const ORIGINS = [/^https:\/\/learn\.routinerun\.com$/, /^https:\/\/algo\.
 export const MOST = 256 * 1024;                      // bytes of one progress: Algorhythm with everything learned and all code written is far below
 export const KEEP_DAYS = 730;                        // a progress nobody touched for two years is deleted
 const SECTION = /^[a-z][a-z0-9-]{0,39}$/;
+const BLOCK = /^[A-Za-z0-9][\w.:#-]{0,99}$/;            // the address of a part of a page: "term-invariant", "1-pattern-how"
+const NOTE = 1000;                                   // characters of one comment
+export const NOTES_A_DAY = 2000;                     // all notes of a day together: a flood stops here, not in the database
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";   // Crockford base32: no I, L, O, U
 
 // What a person types: any case, dashes and spaces, O for 0, I and L for 1. Null when it is not a code.
@@ -26,12 +29,13 @@ export function newCode() {                          // 60 random bits, for test
 
 function answer(status, body, origin) {
   const headers = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", vary: "Origin" };
-  if (origin) Object.assign(headers, { "access-control-allow-origin": origin, "access-control-allow-headers": "authorization, content-type, if-match", "access-control-allow-methods": "GET, PUT, DELETE, OPTIONS", "access-control-expose-headers": "etag", "access-control-max-age": "86400" });
+  if (origin) Object.assign(headers, { "access-control-allow-origin": origin, "access-control-allow-headers": "authorization, content-type, if-match", "access-control-allow-methods": "GET, PUT, POST, DELETE, OPTIONS", "access-control-expose-headers": "etag", "access-control-max-age": "86400" });
   if (body && body.version !== undefined) headers.etag = `"${body.version}"`;
   return new Response(body === null ? null : JSON.stringify(body), { status, headers });
 }
 
-// store: { get(key, section) -> {data, version} | null, put(key, section, data, version, base) -> bool, drop(key) -> number, sweep(before) }
+// store: { get(key, section) -> {data, version} | null, put(key, section, data, version, base) -> bool, drop(key) -> number, sweep(before),
+//          note({section, block, lang, page, text, made}), notes(since) -> number }
 export async function handle(request, store, limit, now = Date.now()) {
   const url = new URL(request.url), sent = request.headers.get("origin");
   const origin = sent && ORIGINS.some((re) => re.test(sent)) ? sent : null;
@@ -39,6 +43,8 @@ export async function handle(request, store, limit, now = Date.now()) {
   if (request.method === "OPTIONS") return answer(204, null, origin);
   if (url.pathname === "/") return answer(200, { what: "learn.routinerun.com sync", source: "https://github.com/routinerun/learn-sync" }, origin);
   if (limit && !(await limit(request.headers.get("cf-connecting-ip") || "unknown"))) return answer(429, { error: "slow down" }, origin);
+
+  if (url.pathname === "/v1/feedback") return feedback(request, store, origin, now);
 
   const auth = (request.headers.get("authorization") || "").match(/^Sync\s+(.+)$/i), code = auth && normalize(auth[1]);
   if (!code) return answer(401, { error: "code" }, origin);
@@ -66,6 +72,23 @@ export async function handle(request, store, limit, now = Date.now()) {
   return answer(405, { error: "method" }, origin);
 }
 
+// "Not clear": a reader marks a part of a page whose explanation did not land, with a comment if they like.
+// It needs no code and keeps no address: which part, the language, the page and the words. Nothing to tie it to a person.
+async function feedback(request, store, origin, now) {
+  if (request.method !== "POST") return answer(405, { error: "method" }, origin);
+  if (!origin) return answer(403, { error: "origin" }, null);           // only from the pages of the sections
+  const text = await request.text();
+  if (text.length > 4 * NOTE) return answer(413, { error: "too big" }, origin);
+  let it;
+  try { it = JSON.parse(text); } catch { return answer(400, { error: "json" }, origin); }
+  const words = typeof it?.text === "string" ? it.text.trim() : it?.text === undefined ? "" : null;
+  if (words === null || !SECTION.test(it?.section || "") || !BLOCK.test(it?.block || "") || !/^[a-z]{2}$/.test(it?.lang || "")
+      || !(it.page === undefined || (typeof it.page === "string" && /^[\w.:#-]{0,100}$/.test(it.page))) || words.length > NOTE) return answer(400, { error: "note" }, origin);
+  if ((await store.notes(now - 864e5)) >= NOTES_A_DAY) return answer(429, { error: "slow down" }, origin);
+  await store.note({ section: it.section, block: it.block, lang: it.lang, page: it.page || "", text: words, made: now });
+  return answer(201, { ok: true }, origin);
+}
+
 // The same store over a Cloudflare D1 database.
 export function d1(db) {
   return {
@@ -80,6 +103,11 @@ export function d1(db) {
       return done.meta.changes === 1;
     },
     async drop(key) { return (await db.prepare("DELETE FROM progress WHERE key = ?").bind(key).run()).meta.changes; },
-    async sweep(before) { return (await db.prepare("DELETE FROM progress WHERE updated < ?").bind(before).run()).meta.changes; },
+    async sweep(before) {
+      await db.prepare("DELETE FROM feedback WHERE made < ?").bind(before).run();
+      return (await db.prepare("DELETE FROM progress WHERE updated < ?").bind(before).run()).meta.changes;
+    },
+    async note(n) { await db.prepare("INSERT INTO feedback (section, block, lang, page, text, made) VALUES (?, ?, ?, ?, ?, ?)").bind(n.section, n.block, n.lang, n.page, n.text, n.made).run(); },
+    async notes(since) { return (await db.prepare("SELECT count(*) AS n FROM feedback WHERE made >= ?").bind(since).first()).n; },
   };
 }

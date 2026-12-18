@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { handle, keyOf, MOST, newCode, normalize } from "../src/sync.js";
+import { handle, keyOf, MOST, newCode, normalize, NOTES_A_DAY } from "../src/sync.js";
 
 // The same contract as the D1 store, in memory.
 function memory() {
-  const rows = new Map();
+  const rows = new Map(), kept = [];
   return {
-    rows,
+    rows, kept,
+    async note(n) { kept.push(n); },
+    async notes(since) { return kept.filter((n) => n.made >= since).length; },
     async get(key, section) { const r = rows.get(key + "/" + section); return r ? { data: JSON.parse(r.data), version: r.version } : null; },
     async put(key, section, text, version, base, now) {
       const r = rows.get(key + "/" + section);
@@ -15,7 +17,7 @@ function memory() {
       return true;
     },
     async drop(key) { let n = 0; for (const k of [...rows.keys()]) if (k.startsWith(key + "/")) { rows.delete(k); n++; } return n; },
-    async sweep(before) { for (const [k, r] of rows) if (r.updated < before) rows.delete(k); },
+    async sweep(before) { for (const [k, r] of rows) if (r.updated < before) rows.delete(k); kept.splice(0, kept.length, ...kept.filter((n) => n.made >= before)); },
   };
 }
 const ORIGIN = "https://algo.routinerun.com";
@@ -97,4 +99,39 @@ test("a progress nobody touched for long is swept", async () => {
   await handle(new Request("https://sync.routinerun.com/v1/progress/algorithms", { method: "PUT", body: "{}", headers: { authorization: "Sync " + code } }), store, null, 1000);
   await store.sweep(2000);
   assert.equal(store.rows.size, 0);
+});
+
+const note = (store, body, origin = ORIGIN, now) => handle(new Request("https://sync.routinerun.com/v1/feedback", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), headers: origin ? { origin } : {} }), store, null, now);
+const unclear = { section: "algorithms", block: "term-invariant", lang: "ru", page: "1-terms", text: "  Не понял, при чём тут словарь  " };
+
+test("a reader marks a part as not clear, without a code and without an address", async () => {
+  const store = memory();
+  const r = await note(store, unclear);
+  assert.equal(r.status, 201);
+  assert.equal(r.headers.get("access-control-allow-origin"), ORIGIN);
+  assert.deepEqual(Object.keys(store.kept[0]).sort(), ["block", "lang", "made", "page", "section", "text"]);
+  assert.equal(store.kept[0].text, "Не понял, при чём тут словарь");
+  assert.equal((await note(store, { ...unclear, text: "", page: undefined })).status, 201);
+  assert.equal(store.kept[1].page, "");
+});
+
+test("a note must be small and say where it is", async () => {
+  const store = memory();
+  for (const bad of [{ ...unclear, block: "" }, { ...unclear, block: "<script>" }, { ...unclear, section: "Algo rithms" }, { ...unclear, lang: "rus" },
+    { ...unclear, page: "a b" }, { ...unclear, text: "a".repeat(1001) }, { ...unclear, text: 5 }]) assert.equal((await note(store, bad)).status, 400, JSON.stringify(bad).slice(0, 60));
+  assert.equal((await note(store, "{")).status, 400);
+  assert.equal((await note(store, "x".repeat(5000))).status, 413);
+  assert.equal((await note(store, unclear, "https://evil.example")).status, 403);
+  assert.equal((await note(store, unclear, null)).status, 403);
+  assert.equal((await handle(new Request("https://sync.routinerun.com/v1/feedback", { headers: { origin: ORIGIN } }), store, null)).status, 405);
+  assert.equal(store.kept.length, 0);
+});
+
+test("a day takes a limited number of notes, and old notes are swept", async () => {
+  const store = memory();
+  for (let i = 0; i < NOTES_A_DAY; i++) store.kept.push({ ...unclear, made: 1000 });
+  assert.equal((await note(store, unclear, ORIGIN, 2000)).status, 429);
+  assert.equal((await note(store, unclear, ORIGIN, 1000 + 2 * 864e5)).status, 201);
+  await store.sweep(1500);
+  assert.equal(store.kept.length, 1);
 });

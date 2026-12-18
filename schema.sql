@@ -8,3 +8,15 @@ CREATE TABLE IF NOT EXISTS progress (
   PRIMARY KEY (key, section)
 );
 CREATE INDEX IF NOT EXISTS progress_updated ON progress (updated);
+
+-- "Not clear" from the readers: which part of a page, in which language, and their words. No code, no address.
+CREATE TABLE IF NOT EXISTS feedback (
+  id INTEGER PRIMARY KEY,
+  section TEXT NOT NULL,
+  block TEXT NOT NULL,
+  lang TEXT NOT NULL,
+  page TEXT NOT NULL,
+  text TEXT NOT NULL,
+  made INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS feedback_made ON feedback (made);
